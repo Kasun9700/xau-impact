@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="colorPrimary">#D4AF6A</color>
+    <color name="colorPrimaryDark">#080807</color>
+    <color name="colorAccent">#F1D48A</color>
+    <color name="xau_bg">#080807</color>
+    <color name="xau_gold">#D4AF6A</color>
+</resources>

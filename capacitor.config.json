@@ -1,0 +1,20 @@
+{
+  "appId": "com.xauimpact.app",
+  "appName": "XAU Impact",
+  "webDir": "native-www",
+  "server": {
+    "url": "https://xau-impact.vercel.app",
+    "androidScheme": "https",
+    "allowNavigation": [
+      "xau-impact.vercel.app",
+      "*.vercel.app",
+      "www.tradingview.com",
+      "s.tradingview.com",
+      "*.tradingview.com"
+    ]
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#080807"
+  }
+}

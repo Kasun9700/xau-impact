@@ -1,0 +1,262 @@
+//@version=6
+indicator("XAU Path Flow", overlay = true, max_labels_count = 300, max_boxes_count = 150, max_lines_count = 50, max_bars_back = 5000)
+
+// News path stays on xau-impact. Set side from the board. Pine has no HTTP.
+// Footprint needs TradingView Premium/Ultimate. Without it, delta is a candle proxy.
+// No DOM, spoofing, iceberg, or MM inventory — those need a live book.
+
+string sideIn     = input.string("Sell", "Path side (from app)", options = ["Sell", "Buy"], group = "Path")
+float  manEntry   = input.float(0.0, "Lock entry (0 = Asia H/L)", group = "Path")
+float  manSl      = input.float(0.0, "Lock SL (0 = auto)", group = "Path")
+float  manTp1     = input.float(0.0, "Lock TP1 (0 = Asia mid)", group = "Path")
+float  manTp2     = input.float(0.0, "Lock TP2 (0 = Asia opposite)", group = "Path")
+float  slBuf      = input.float(2.5, "SL buffer", minval = 0.1, step = 0.1, group = "Path")
+
+bool showSess     = input.bool(true, "Session backgrounds", group = "Display")
+bool showAsia     = input.bool(true, "Asia box + H/L/mid", group = "Display")
+bool showLevels   = input.bool(true, "Enter at / SL / TP", group = "Display")
+bool showOf       = input.bool(true, "Orderflow labels", group = "Display")
+bool showPoc      = input.bool(true, "POC / value area", group = "Display")
+bool tintBars     = input.bool(false, "Tint bars by delta", group = "Display")
+
+int  ticksRow     = input.int(50, "Footprint ticks / row (gold ~$0.50 if tick=0.01)", minval = 1, group = "Footprint")
+int  vaPct        = input.int(70, "Value area %", minval = 50, maxval = 90, group = "Footprint")
+int  imbPct       = input.int(300, "Imbalance %", minval = 150, maxval = 500, group = "Footprint")
+float absK        = input.float(1.25, "Absorption delta vs avg", minval = 1.0, step = 0.05, group = "Footprint")
+
+bool isSell = sideIn == "Sell"
+string tz   = "UTC-4"
+
+// —— sessions (NY UTC−4, not DST) ——
+bool inAsia   = not na(time(timeframe.period, "2000-0000", tz))
+bool inLondon = not na(time(timeframe.period, "0200-0500", tz))
+bool inNY     = not na(time(timeframe.period, "0700-1000", tz))
+bool asiaOpen = inAsia and not inAsia[1]
+string sessName = inAsia ? "Asia" : inLondon ? "London" : inNY ? "New York" : "Off-session"
+
+bgcolor(showSess ? (inAsia ? color.new(#c9a227, 92) : inLondon ? color.new(#3d7ea6, 93) : inNY ? color.new(#2e8b57, 93) : na) : na, title = "Killzone")
+
+// —— Asia box: extends while 20:00–00:00 is live, then freezes until next Asia ——
+var float asiaHi = na
+var float asiaLo = na
+var int   asiaStartBar = na
+if asiaOpen
+    asiaHi := high
+    asiaLo := low
+    asiaStartBar := bar_index
+else if inAsia
+    asiaHi := math.max(nz(asiaHi, high), high)
+    asiaLo := math.min(nz(asiaLo, low), low)
+float asiaMid = math.avg(asiaHi, asiaLo)
+bool asiaReady = not na(asiaHi) and not na(asiaLo) and asiaHi > asiaLo
+
+var box  asiaBx = na
+var line lnAH = na
+var line lnAL = na
+var line lnAM = na
+if showAsia and asiaReady and barstate.islast
+    if not na(asiaBx)
+        box.delete(asiaBx)
+    int x1 = nz(asiaStartBar, bar_index)
+    asiaBx := box.new(x1, asiaHi, bar_index + 8, asiaLo, xloc = xloc.bar_index, border_color = color.new(#c9a227, 20), bgcolor = color.new(#c9a227, 88), border_width = 1)
+    if not na(lnAH)
+        line.delete(lnAH)
+    if not na(lnAL)
+        line.delete(lnAL)
+    if not na(lnAM)
+        line.delete(lnAM)
+    lnAH := line.new(x1, asiaHi, bar_index + 18, asiaHi, color = #c9a227, width = 1, style = line.style_solid)
+    lnAL := line.new(x1, asiaLo, bar_index + 18, asiaLo, color = #c9a227, width = 1, style = line.style_solid)
+    lnAM := line.new(x1, asiaMid, bar_index + 18, asiaMid, color = color.new(#c9a227, 30), width = 1, style = line.style_dotted)
+
+// —— static limit from Asia (or manual lock). Not market. ——
+float autoEntry = asiaReady ? (isSell ? asiaHi : asiaLo) : na
+float autoTp1   = asiaReady ? asiaMid : na
+float autoTp2   = asiaReady ? (isSell ? asiaLo : asiaHi) : na
+float autoSl    = asiaReady ? (isSell ? asiaHi + slBuf : asiaLo - slBuf) : na
+float entryPx   = manEntry > 0 ? manEntry : autoEntry
+float slPx      = manSl > 0 ? manSl : autoSl
+float tp1Px     = manTp1 > 0 ? manTp1 : autoTp1
+float tp2Px     = manTp2 > 0 ? manTp2 : autoTp2
+
+var line lnE = na
+var line lnS = na
+var line ln1 = na
+var line ln2 = na
+if showLevels and not na(entryPx) and barstate.islast
+    if not na(lnE)
+        line.delete(lnE)
+    if not na(lnS)
+        line.delete(lnS)
+    if not na(ln1)
+        line.delete(ln1)
+    if not na(ln2)
+        line.delete(ln2)
+    int xe = bar_index - 4
+    lnE := line.new(xe, entryPx, bar_index + 24, entryPx, color = isSell ? #ff5b7a : #3ee08a, width = 2)
+    if not na(slPx)
+        lnS := line.new(xe, slPx, bar_index + 24, slPx, color = #ff5b7a, width = 1, style = line.style_dashed)
+    if not na(tp1Px)
+        ln1 := line.new(xe, tp1Px, bar_index + 24, tp1Px, color = #3ee08a, width = 1, style = line.style_dashed)
+    if not na(tp2Px)
+        ln2 := line.new(xe, tp2Px, bar_index + 24, tp2Px, color = #3ee08a, width = 1)
+
+// —— footprint (Premium) or candle proxy ——
+footprint fp = request.footprint(ticksRow, vaPct, imbPct)
+bool hasFp = not na(fp)
+float buyV  = hasFp ? fp.buy_volume() : (close >= open ? volume : 0.0)
+float sellV = hasFp ? fp.sell_volume() : (close < open ? volume : 0.0)
+float dlt   = hasFp ? fp.delta() : (close >= open ? volume : -volume)
+float totV  = hasFp ? fp.total_volume() : volume
+float pocPx = na
+float vahPx = na
+float valPx = na
+bool rowBuyImb = false
+bool rowSellImb = false
+if hasFp
+    volume_row pocR = fp.poc()
+    volume_row vahR = fp.vah()
+    volume_row valR = fp.val()
+    if not na(pocR)
+        pocPx := math.avg(pocR.up_price(), pocR.down_price())
+        rowBuyImb := pocR.has_buy_imbalance()
+        rowSellImb := pocR.has_sell_imbalance()
+    if not na(vahR)
+        vahPx := vahR.up_price()
+    if not na(valR)
+        valPx := valR.down_price()
+
+var float cvd = 0.0
+cvd += nz(dlt)
+
+plot(dlt, "Delta", display = display.data_window)
+plot(cvd, "CVD", display = display.data_window)
+
+barcolor(tintBars and not na(dlt) ? (dlt > 0 ? color.new(#3ee08a, 70) : dlt < 0 ? color.new(#ff5b7a, 70) : na) : na)
+
+// POC / VA sit on last bar only — do not plot a second price series through history
+var line lnPoc = na
+var line lnVah = na
+var line lnVal = na
+if showPoc and barstate.islast
+    if not na(lnPoc)
+        line.delete(lnPoc)
+    if not na(lnVah)
+        line.delete(lnVah)
+    if not na(lnVal)
+        line.delete(lnVal)
+    int xp = bar_index - 2
+    if not na(pocPx)
+        lnPoc := line.new(xp, pocPx, bar_index + 6, pocPx, color = #e67e22, width = 1, style = line.style_dotted)
+    if not na(vahPx)
+        lnVah := line.new(xp, vahPx, bar_index + 6, vahPx, color = color.new(#95a5a6, 30), width = 1, style = line.style_dotted)
+    if not na(valPx)
+        lnVal := line.new(xp, valPx, bar_index + 6, valPx, color = color.new(#95a5a6, 30), width = 1, style = line.style_dotted)
+
+// —— orderflow: path-side, confirmed, recent, on the candle ——
+float atr  = ta.atr(14)
+float absD = math.abs(nz(dlt))
+float avgD = ta.sma(absD, 20)
+float rng  = high - low
+float body = math.abs(close - open)
+bool recent = time >= timenow - 18 * 60 * 60 * 1000
+bool closed = barstate.isconfirmed
+bool strongD = absD > nz(avgD, absD) * absK and totV > 0 and rng > atr * 0.25
+bool buyAbs  = strongD and dlt > 0 and close < hl2 and (high - close) > body and body < rng * 0.5
+bool sellAbs = strongD and dlt < 0 and close > hl2 and (close - low) > body and body < rng * 0.5
+bool exhaustUp = closed and close > open and high == ta.highest(high, 8) and absD < nz(avgD) * 0.55 and rng > atr * 0.6
+bool exhaustDn = closed and close < open and low == ta.lowest(low, 8) and absD < nz(avgD) * 0.55 and rng > atr * 0.6
+
+float swingH = ta.highest(high[1], 12)
+float swingL = ta.lowest(low[1], 12)
+bool trapBuy  = closed and high > swingH + atr * 0.2 and close < swingH and close < open and (high - close) > atr * 0.35
+bool trapSell = closed and low < swingL - atr * 0.2 and close > swingL and close > open and (close - low) > atr * 0.35
+bool asiaTrapBuy  = closed and asiaReady and not inAsia and high > asiaHi and close < asiaHi and (high - close) > atr * 0.25
+bool asiaTrapSell = closed and asiaReady and not inAsia and low < asiaLo and close > asiaLo and (close - low) > atr * 0.25
+
+float voidMin = math.max(atr * 0.45, slBuf * 0.8)
+bool voidUp = closed and low > high[2] and (low - high[2]) >= voidMin
+bool voidDn = closed and high < low[2] and (low[2] - high) >= voidMin
+
+var int lastLbl = -50
+bool canLbl = showOf and recent and closed and bar_index > lastLbl + 10
+
+bool wantTrapBuy = isSell and (asiaTrapBuy or trapBuy)
+bool wantTrapSell = not isSell and (asiaTrapSell or trapSell)
+bool wantBuyAbs = isSell and buyAbs and (not na(asiaHi) and high >= asiaHi - atr * 1.2)
+bool wantSellAbs = not isSell and sellAbs and (not na(asiaLo) and low <= asiaLo + atr * 1.2)
+bool wantExh = isSell ? exhaustUp : exhaustDn
+
+if canLbl and wantTrapBuy
+    label.new(bar_index, high, "Trapped buyers", style = label.style_label_down, color = color.new(#ff5b7a, 10), textcolor = color.white, size = size.small, yloc = yloc.abovebar)
+    lastLbl := bar_index
+else if canLbl and wantTrapSell
+    label.new(bar_index, low, "Trapped sellers", style = label.style_label_up, color = color.new(#3ee08a, 10), textcolor = color.white, size = size.small, yloc = yloc.belowbar)
+    lastLbl := bar_index
+else if canLbl and wantBuyAbs
+    label.new(bar_index, high, "Absorption", style = label.style_label_down, color = color.new(#8e44ad, 15), textcolor = color.white, size = size.small, yloc = yloc.abovebar)
+    lastLbl := bar_index
+else if canLbl and wantSellAbs
+    label.new(bar_index, low, "Absorption", style = label.style_label_up, color = color.new(#8e44ad, 15), textcolor = color.white, size = size.small, yloc = yloc.belowbar)
+    lastLbl := bar_index
+else if canLbl and wantExh
+    label.new(bar_index, isSell ? high : low, "Exhaustion", style = isSell ? label.style_label_down : label.style_label_up, color = color.new(#7f8c8d, 20), textcolor = color.white, size = size.tiny, yloc = isSell ? yloc.abovebar : yloc.belowbar)
+    lastLbl := bar_index
+
+var array<box> voids = array.new<box>()
+bool wantVoid = showOf and recent and ((isSell and voidDn) or (not isSell and voidUp))
+if wantVoid and voidUp
+    array.push(voids, box.new(bar_index - 2, high[2], bar_index, low, border_color = color.new(#3ee08a, 40), bgcolor = color.new(#3ee08a, 88), border_width = 1))
+if wantVoid and voidDn
+    array.push(voids, box.new(bar_index - 2, low[2], bar_index, high, border_color = color.new(#ff5b7a, 40), bgcolor = color.new(#ff5b7a, 88), border_width = 1))
+if array.size(voids) > 8
+    box.delete(array.shift(voids))
+
+
+// —— last printed claims (not forecast; app has the pending card) ——
+float ijc = request.economic("US", "IJC", ignore_invalid_symbol = true)
+
+var table dash = table.new(position.top_right, 2, 14, bgcolor = color.new(#12151c, 12), border_width = 0, frame_color = #242830, frame_width = 1)
+if barstate.islast
+    string px = str.tostring(close, format.mintick)
+    string eS = na(entryPx) ? "—" : str.tostring(entryPx, format.mintick)
+    string sS = na(slPx) ? "—" : str.tostring(slPx, format.mintick)
+    string t1 = na(tp1Px) ? "—" : str.tostring(tp1Px, format.mintick)
+    string t2 = na(tp2Px) ? "—" : str.tostring(tp2Px, format.mintick)
+    string ah = na(asiaHi) ? "—" : str.tostring(asiaHi, format.mintick)
+    string al = na(asiaLo) ? "—" : str.tostring(asiaLo, format.mintick)
+    string where = not asiaReady ? "" : close > asiaHi ? "above box" : close < asiaLo ? "below box" : "inside box"
+    color sideC = isSell ? #ff5b7a : #3ee08a
+    table.cell(dash, 0, 0, "XAU Path Flow", text_color = #e8d5a3, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 0, hasFp ? "footprint" : "proxy delta", text_color = #8b8370, text_size = size.tiny)
+    table.cell(dash, 0, 1, "Side", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 1, sideIn, text_color = sideC, text_halign = text.align_right, text_size = size.small)
+    table.cell(dash, 0, 2, "Now", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 2, px, text_color = #d7d3c8, text_halign = text.align_right, text_size = size.small)
+    table.cell(dash, 0, 3, "Session UTC−4", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 3, sessName, text_color = #d7d3c8, text_halign = text.align_right, text_size = size.small)
+    table.cell(dash, 0, 4, "Asia H / L", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 4, ah + " / " + al, text_color = #c9a227, text_halign = text.align_right, text_size = size.small)
+    table.cell(dash, 0, 5, "Price vs box", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 5, where, text_color = #d7d3c8, text_halign = text.align_right, text_size = size.small)
+    table.cell(dash, 0, 6, "Enter at", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 6, eS + (isSell ? "  AH" : "  AL"), text_color = sideC, text_halign = text.align_right, text_size = size.small)
+    table.cell(dash, 0, 7, "SL", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 7, sS, text_color = #ff5b7a, text_halign = text.align_right, text_size = size.small)
+    table.cell(dash, 0, 8, "TP1 / TP2", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 8, t1 + " / " + t2, text_color = #3ee08a, text_halign = text.align_right, text_size = size.small)
+    table.cell(dash, 0, 9, "Delta / CVD", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 9, str.tostring(dlt, format.volume) + " / " + str.tostring(cvd, format.volume), text_color = dlt >= 0 ? #3ee08a : #ff5b7a, text_halign = text.align_right, text_size = size.small)
+    table.cell(dash, 0, 10, "POC imb", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 10, rowBuyImb ? "buy imb" : rowSellImb ? "sell imb" : "none", text_color = #d7d3c8, text_halign = text.align_right, text_size = size.small)
+    table.cell(dash, 0, 11, "US claims last", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 11, na(ijc) ? "—" : str.tostring(ijc, "#"), text_color = #d7d3c8, text_halign = text.align_right, text_size = size.small)
+    table.cell(dash, 0, 12, "Do not enter", text_color = #8b8370, text_halign = text.align_left, text_size = size.small)
+    table.cell(dash, 1, 12, "market " + px, text_color = #8b8370, text_halign = text.align_right, text_size = size.tiny)
+    table.cell(dash, 0, 13, "Off chart", text_color = #5c5648, text_halign = text.align_left, text_size = size.tiny)
+    table.cell(dash, 1, 13, "DOM / spoof / iceberg", text_color = #5c5648, text_halign = text.align_right, text_size = size.tiny)
+
+alertcondition(asiaTrapBuy and isSell, "Trapped buyers at Asia high", "Sell: Asia high raided and rejected")
+alertcondition(asiaTrapSell and not isSell, "Trapped sellers at Asia low", "Buy: Asia low raided and rejected")
+alertcondition(buyAbs and isSell, "Buy absorption", "Aggressive buys absorbed — Sell location")
+alertcondition(sellAbs and not isSell, "Sell absorption", "Aggressive sells absorbed — Buy location")

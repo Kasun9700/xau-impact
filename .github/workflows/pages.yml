@@ -1,0 +1,68 @@
+name: GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --legacy-peer-deps
+      - name: Snapshot live board
+        env:
+          NITRO_PRESET: node-server
+          NITRO_HOST: 127.0.0.1
+          NITRO_PORT: '3000'
+        run: |
+          npx nuxi build
+          node .output/server/index.mjs &
+          pid=$!
+          ok=0
+          for i in $(seq 1 50); do
+            if curl -sf --max-time 120 http://127.0.0.1:3000/api/state -o /tmp/state.json; then
+              ok=1
+              break
+            fi
+            sleep 4
+          done
+          kill $pid 2>/dev/null || true
+          wait $pid 2>/dev/null || true
+          test "$ok" = 1
+          test -s /tmp/state.json
+          cp /tmp/state.json public/state.json
+      - name: Generate static site
+        env:
+          NUXT_APP_BASE_URL: /xau-impact/
+        run: |
+          rm -rf .nuxt .output
+          npx nuxi generate
+          cp /tmp/state.json .output/public/state.json
+          touch .output/public/.nojekyll
+          cp .output/public/index.html .output/public/404.html
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: .output/public
+      - id: deploy
+        uses: actions/deploy-pages@v4
